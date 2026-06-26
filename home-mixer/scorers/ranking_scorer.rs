@@ -1,6 +1,7 @@
 use crate::models::candidate::{PhoenixScores, PostCandidate};
 use crate::models::query::ScoredPostsQuery;
 use crate::params::*;
+use crate::scorers::contract_quality_scorer::ContractQualityScorer;
 use crate::util::score_normalizer::normalize_score;
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -117,7 +118,6 @@ impl ScoringWeights {
 pub struct RankingScorer;
 
 impl RankingScorer {
-
     fn apply(score: Option<f64>, weight: f64) -> f64 {
         score.unwrap_or(0.0) * weight
     }
@@ -182,7 +182,6 @@ impl RankingScorer {
         }
     }
 
-
     fn diversity_multiplier(decay_factor: f64, floor: f64, position: usize) -> f64 {
         (1.0 - floor) * decay_factor.powf(position as f64) + floor
     }
@@ -215,7 +214,6 @@ impl RankingScorer {
 
         adjusted
     }
-
 
     fn effective_oon_weight(query: &ScoredPostsQuery) -> f64 {
         if !query.topic_ids.is_empty() {
@@ -273,6 +271,7 @@ impl Scorer<ScoredPostsQuery, PostCandidate> for RankingScorer {
                     Some(false) => after_diversity * effective_oon,
                     _ => after_diversity,
                 };
+                let final_score = ContractQualityScorer::rerank_score(query, c, final_score);
 
                 Ok(PostCandidate {
                     weighted_score: Some(weighted_scores[i]),
