@@ -291,6 +291,8 @@ Final Score = Σ (weight_i × P(action_i))
 
 Positive actions (like, repost, share) have positive weights. Negative actions (block, mute, report) have negative weights, pushing down content the user would likely dislike.
 
+This checkout also includes a bounded **Contract Quality Scorer** proposal in [`home-mixer/scorers/contract_quality_scorer.rs`](home-mixer/scorers/contract_quality_scorer.rs). It keeps Phoenix as the base relevance model, then applies a native multi-objective post-ranking multiplier for long-term satisfaction, content quality, reality value, safety quality, and negative-feedback risk. See [`docs/truth_contract_ranking.md`](docs/truth_contract_ranking.md) for the product rationale and evaluation plan.
+
 ---
 
 ### Filtering
