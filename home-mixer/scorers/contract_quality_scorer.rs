@@ -7,20 +7,27 @@ const FOR_YOU_MULTIPLIER_SPAN: f64 = 0.50;
 const FOLLOWING_MIN_MULTIPLIER: f64 = 0.90;
 const FOLLOWING_MULTIPLIER_SPAN: f64 = 0.20;
 
+const SATISFACTION_WEIGHT: f64 = 0.40;
+const QUALITY_WEIGHT: f64 = 0.25;
+const REALITY_WEIGHT: f64 = 0.15;
+const SAFETY_WEIGHT: f64 = 0.20;
+const RISK_PENALTY_WEIGHT: f64 = 0.60;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ContractQualityScore {
-    pub epistemic_quality: f64,
-    pub prosocial_quality: f64,
-    pub user_fit: f64,
+    pub long_term_satisfaction: f64,
+    pub content_quality: f64,
     pub reality_value: f64,
     pub safety_quality: f64,
+    pub negative_feedback_risk: f64,
 }
 
-/// Reranks engagement predictions through an explicit quality contract.
+/// Reranks engagement predictions with a constrained multi-objective utility.
 ///
 /// The scorer keeps the existing Phoenix action model as the base relevance signal, then
-/// applies a bounded multiplier for content quality. This avoids replacing learned relevance
-/// with a hand-authored ideology while making the optimization target reviewable.
+/// applies a bounded post-ranking multiplier. The objective follows common recommender
+/// practice: optimize predicted utility subject to safety and quality constraints, using
+/// existing calibrated action probabilities and hydrated candidate features.
 pub struct ContractQualityScorer;
 
 impl ContractQualityScorer {
@@ -46,19 +53,31 @@ impl ContractQualityScorer {
 
     pub fn score_contract(candidate: &PostCandidate) -> ContractQualityScore {
         let scores = &candidate.phoenix_scores;
-        let negative_feedback = Self::negative_feedback(scores);
+        let negative_feedback_risk = Self::negative_feedback_risk(scores);
 
         ContractQualityScore {
-            epistemic_quality: Self::epistemic_quality(candidate, negative_feedback),
-            prosocial_quality: Self::prosocial_quality(scores, negative_feedback),
-            user_fit: Self::user_fit(scores),
+            long_term_satisfaction: Self::long_term_satisfaction(scores),
+            content_quality: Self::content_quality(candidate, negative_feedback_risk),
             reality_value: Self::reality_value(candidate),
             safety_quality: Self::safety_quality(candidate),
+            negative_feedback_risk,
         }
     }
 
-    fn epistemic_quality(candidate: &PostCandidate, negative_feedback: f64) -> f64 {
-        let mut quality = 1.0 - negative_feedback;
+    fn long_term_satisfaction(scores: &PhoenixScores) -> f64 {
+        mean_weighted(&[
+            (scores.favorite_score, 0.15),
+            (scores.retweet_score, 0.10),
+            (scores.share_score, 0.10),
+            (scores.share_via_dm_score, 0.15),
+            (scores.dwell_score, 0.20),
+            (scores.vqv_score, 0.10),
+            (scores.follow_author_score, 0.20),
+        ])
+    }
+
+    fn content_quality(candidate: &PostCandidate, negative_feedback_risk: f64) -> f64 {
+        let mut quality = 1.0 - negative_feedback_risk;
 
         if candidate.tweet_text.trim().is_empty() {
             quality -= 0.10;
@@ -74,26 +93,6 @@ impl ContractQualityScorer {
         }
 
         clamp01(quality)
-    }
-
-    fn prosocial_quality(scores: &PhoenixScores, negative_feedback: f64) -> f64 {
-        let constructive_intent = avg(&[
-            scores.follow_author_score,
-            scores.share_via_dm_score,
-            scores.dwell_score,
-        ]);
-        clamp01(0.70 + 0.30 * constructive_intent - negative_feedback)
-    }
-
-    fn user_fit(scores: &PhoenixScores) -> f64 {
-        avg(&[
-            scores.favorite_score,
-            scores.retweet_score,
-            scores.share_score,
-            scores.dwell_score,
-            scores.vqv_score,
-            scores.follow_author_score,
-        ])
     }
 
     fn reality_value(candidate: &PostCandidate) -> f64 {
@@ -132,13 +131,13 @@ impl ContractQualityScorer {
         }
     }
 
-    fn negative_feedback(scores: &PhoenixScores) -> f64 {
-        avg(&[
-            scores.not_interested_score,
-            scores.block_author_score,
-            scores.mute_author_score,
-            scores.report_score,
-            scores.not_dwelled_score,
+    fn negative_feedback_risk(scores: &PhoenixScores) -> f64 {
+        mean_weighted(&[
+            (scores.not_interested_score, 0.20),
+            (scores.block_author_score, 0.25),
+            (scores.mute_author_score, 0.20),
+            (scores.report_score, 0.25),
+            (scores.not_dwelled_score, 0.10),
         ])
     }
 }
@@ -146,28 +145,30 @@ impl ContractQualityScorer {
 impl ContractQualityScore {
     pub fn composite(&self) -> f64 {
         clamp01(
-            self.epistemic_quality * 0.30
-                + self.prosocial_quality * 0.25
-                + self.user_fit * 0.20
-                + self.reality_value * 0.15
-                + self.safety_quality * 0.10,
+            self.long_term_satisfaction * SATISFACTION_WEIGHT
+                + self.content_quality * QUALITY_WEIGHT
+                + self.reality_value * REALITY_WEIGHT
+                + self.safety_quality * SAFETY_WEIGHT
+                - self.negative_feedback_risk * RISK_PENALTY_WEIGHT,
         )
     }
 }
 
-fn avg(values: &[Option<f64>]) -> f64 {
+fn mean_weighted(values: &[(Option<f64>, f64)]) -> f64 {
     let mut total = 0.0;
-    let mut count = 0.0;
+    let mut weight_sum = 0.0;
 
-    for value in values.iter().flatten() {
-        total += clamp01(*value);
-        count += 1.0;
+    for (value, weight) in values.iter() {
+        if let Some(value) = value {
+            total += clamp01(*value) * weight;
+            weight_sum += weight;
+        }
     }
 
-    if count == 0.0 {
+    if weight_sum == 0.0 {
         0.0
     } else {
-        total / count
+        total / weight_sum
     }
 }
 

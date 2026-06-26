@@ -1,14 +1,16 @@
-# Truth Contract Ranking Proposal
+# Standards-Aligned Truth Contract Ranking Proposal
 
 ## Summary
 
-This proposal changes the feed objective from pure engagement prediction to a reviewable ranking contract:
+This proposal changes the feed objective from pure engagement prediction to a reviewable, standards-aligned ranking contract:
 
 ```text
 final_score = engagement_score * quality_contract_multiplier
 ```
 
-Phoenix remains the base relevance model. The contract layer is a bounded reranker that makes the feed optimize for content that is useful, low-risk, reality-grounded, and constructive instead of content that only maximizes engagement.
+Phoenix remains the base relevance model. The contract layer is a bounded multi-objective post-ranker that makes the feed optimize for useful, low-risk, reality-grounded, constructive content instead of content that only maximizes engagement.
+
+The implementation follows common recommender-system practice from the literature: a base relevance model produces calibrated action probabilities; a second-stage ranker optimizes a constrained utility over satisfaction, content quality, safety, and risk; and the final intervention is bounded so it can be evaluated in A/B tests rather than silently replacing the model.
 
 ## Problem
 
@@ -26,20 +28,44 @@ The fix is not to hard-code ideology. The fix is to make the objective explicit 
 ## Design Principles
 
 1. **Keep existing interfaces.** The scorer runs inside the current `PostCandidate -> score` path and does not change service APIs.
-2. **Separate relevance from quality.** Phoenix predicts user engagement. The contract reranker bounds what kind of engagement is worth amplifying.
-3. **Do not claim truth from weak proxies.** The current patch uses available safety, negative-feedback, context, and engagement signals. Production should replace proxies with first-class evidence and fact-quality model outputs.
-4. **Bound the multiplier.** Quality should reorder close candidates and prevent toxic winners; it should not erase user intent.
-5. **Audit every component independently.** Each component has a name, range, and weight so offline analysis can show which term moved a post.
+2. **Use a standard two-stage ranking shape.** Phoenix predicts candidate relevance/action probabilities. The contract layer is a second-stage constrained utility, not a replacement model.
+3. **Separate relevance from quality.** Phoenix predicts user engagement. The contract reranker bounds what kind of engagement is worth amplifying.
+4. **Do not claim truth from weak proxies.** The current patch uses available safety, negative-feedback, context, and engagement signals. Production should replace proxies with first-class evidence and fact-quality model outputs.
+5. **Use native libraries and native data.** The first patch uses only existing Rust structs, `PhoenixScores`, hydrated candidate fields, and brand-safety verdicts. No new service, model runtime, or dependency is required.
+6. **Bound the multiplier.** Quality should reorder close candidates and prevent toxic winners; it should not erase user intent.
+7. **Audit every component independently.** Each component has a name, range, and weight so offline analysis can show which term moved a post.
+
+## Standards Mapping
+
+| Standard ranking concept | Native implementation |
+| --- | --- |
+| Multi-objective ranking / constrained utility | `ContractQualityScore::composite()` combines satisfaction, quality, reality value, safety, and risk penalty. |
+| Calibrated action-probability features | Existing `PhoenixScores` action probabilities. |
+| Post-ranking / re-ranking | `RankingScorer` applies the multiplier after weighted engagement, author diversity, and OON adjustment. |
+| Safety-aware recommendation | Existing `BrandSafetyVerdict`, safety labels, reports, blocks, mutes, and not-interested probabilities. |
+| Long-term satisfaction objective | Dwell, follows, shares, favorites, VQV, and DM shares are weighted separately from short-term conflict signals. |
+| Bounded treatment for online experimentation | `For You` uses `0.75x..1.25x`; `Following` uses `0.90x..1.10x`. |
+
+## Literature Anchors
+
+This implementation intentionally keeps to standard recommender-system shapes documented in the public literature:
+
+1. **Wide & Deep Learning for Recommender Systems** (`arXiv:1606.07792`) supports the pattern of combining memorized sparse/interpretable signals with learned relevance for production recommenders.
+2. **A Bird's-eye View of Reranking: from List Level to Page Level** (`arXiv:2211.09303`) frames reranking as the final stage of a multi-stage recommender that refines initial candidate lists to maximize total utility.
+3. **Calibrated Recommendations for Users with Decaying Attention** (`arXiv:2302.03239`) supports treating the feed as an ordered list where user attention decays, so post-ranking interventions should be evaluated on list outcomes rather than isolated item scores.
+4. **Towards Confidence-aware Calibrated Recommendation** (`arXiv:2208.10192`) supports balancing relevance with beyond-accuracy constraints during reranking rather than optimizing one raw engagement metric.
+
+The patch does not import new ML libraries because the native repository already exposes the serving-time ingredients needed for the first implementation: Phoenix probabilities, hydrated candidate metadata, brand-safety verdicts, and the existing `RankingScorer` post-ranking seam.
 
 ## Contract Components
 
 | Component | Current proxy | Intended production signal |
 | --- | --- | --- |
-| `epistemic_quality` | non-empty text, low predicted negative feedback, lower safety risk | source support, contradiction checks, Community Notes context, Grok fact-quality score |
-| `prosocial_quality` | constructive-intent actions minus predicted negative feedback | conversation health, helpful replies, low harassment likelihood |
-| `user_fit` | positive engagement actions excluding hard-negative actions | durable satisfaction, follows, saves, long-horizon retention without regret |
+| `long_term_satisfaction` | weighted Phoenix probabilities for dwell, follows, shares, favorites, VQV | durable satisfaction, follows, saves, long-horizon retention without regret |
+| `content_quality` | non-empty text, lower predicted negative feedback, lower safety risk | source support, contradiction checks, Community Notes context, Grok fact-quality score |
 | `reality_value` | in-network/context/media/social-count presence | local newsworthiness, followed-source updates, real-time event coverage |
 | `safety_quality` | brand-safety verdict | policy, age, media, and contextual safety stack |
+| `negative_feedback_risk` | weighted report, block, mute, not-interested, not-dwelled probabilities | calibrated regret, manipulation, harassment, and low-quality engagement risk |
 
 ## For You Behavior
 
