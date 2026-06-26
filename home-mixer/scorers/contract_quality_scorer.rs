@@ -7,11 +7,47 @@ const FOR_YOU_MULTIPLIER_SPAN: f64 = 0.50;
 const FOLLOWING_MIN_MULTIPLIER: f64 = 0.90;
 const FOLLOWING_MULTIPLIER_SPAN: f64 = 0.20;
 
-const SATISFACTION_WEIGHT: f64 = 0.40;
-const QUALITY_WEIGHT: f64 = 0.25;
-const REALITY_WEIGHT: f64 = 0.15;
-const SAFETY_WEIGHT: f64 = 0.20;
-const RISK_PENALTY_WEIGHT: f64 = 0.60;
+const UTILITY_TERMS: &[UtilityTerm] = &[
+    UtilityTerm::positive(Term::LongTermSatisfaction, 0.40),
+    UtilityTerm::positive(Term::ContentQuality, 0.25),
+    UtilityTerm::positive(Term::RealityValue, 0.15),
+    UtilityTerm::positive(Term::SafetyQuality, 0.20),
+    UtilityTerm::negative(Term::NegativeFeedbackRisk, 0.60),
+];
+
+#[derive(Clone, Copy, Debug)]
+enum Term {
+    LongTermSatisfaction,
+    ContentQuality,
+    RealityValue,
+    SafetyQuality,
+    NegativeFeedbackRisk,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UtilityTerm {
+    term: Term,
+    weight: f64,
+    direction: f64,
+}
+
+impl UtilityTerm {
+    const fn positive(term: Term, weight: f64) -> Self {
+        Self {
+            term,
+            weight,
+            direction: 1.0,
+        }
+    }
+
+    const fn negative(term: Term, weight: f64) -> Self {
+        Self {
+            term,
+            weight,
+            direction: -1.0,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ContractQualityScore {
@@ -144,13 +180,22 @@ impl ContractQualityScorer {
 
 impl ContractQualityScore {
     pub fn composite(&self) -> f64 {
-        clamp01(
-            self.long_term_satisfaction * SATISFACTION_WEIGHT
-                + self.content_quality * QUALITY_WEIGHT
-                + self.reality_value * REALITY_WEIGHT
-                + self.safety_quality * SAFETY_WEIGHT
-                - self.negative_feedback_risk * RISK_PENALTY_WEIGHT,
-        )
+        let utility = UTILITY_TERMS
+            .iter()
+            .map(|term| self.value(term.term) * term.weight * term.direction)
+            .sum();
+
+        clamp01(utility)
+    }
+
+    fn value(&self, term: Term) -> f64 {
+        match term {
+            Term::LongTermSatisfaction => self.long_term_satisfaction,
+            Term::ContentQuality => self.content_quality,
+            Term::RealityValue => self.reality_value,
+            Term::SafetyQuality => self.safety_quality,
+            Term::NegativeFeedbackRisk => self.negative_feedback_risk,
+        }
     }
 }
 
@@ -218,5 +263,37 @@ mod tests {
         let following_score = ContractQualityScorer::rerank_score(&following, &candidate, 1.0);
 
         assert!(for_you_score > following_score);
+    }
+
+    #[test]
+    fn rerank_preserves_non_finite_base_scores() {
+        let query = ScoredPostsQuery::default();
+        let candidate = PostCandidate::default();
+
+        assert!(
+            ContractQualityScorer::rerank_score(&query, &candidate, f64::NEG_INFINITY)
+                .is_infinite()
+        );
+        assert!(ContractQualityScorer::rerank_score(&query, &candidate, f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn composite_is_bounded_utility_not_raw_engagement() {
+        let high_risk = ContractQualityScore {
+            long_term_satisfaction: 1.0,
+            content_quality: 1.0,
+            reality_value: 1.0,
+            safety_quality: 1.0,
+            negative_feedback_risk: 1.0,
+        };
+
+        let low_risk = ContractQualityScore {
+            negative_feedback_risk: 0.0,
+            ..high_risk
+        };
+
+        assert!(low_risk.composite() > high_risk.composite());
+        assert!((0.0..=1.0).contains(&high_risk.composite()));
+        assert!((0.0..=1.0).contains(&low_risk.composite()));
     }
 }
